@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>JetZero AR</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0a0a;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: #f0f0f0;
+    }
+
+    canvas, video {
+      position: fixed;
+      width: 100vw;
+      height: 100vh;
+      object-fit: cover;
+    }
+
+    #container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #splash {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1.5rem;
+      padding: 1.5rem;
+      background: #0a0a0a;
+      text-align: center;
+    }
+
+    #splash.hidden { display: none; }
+
+    #splash .logo {
+      width: min(72vw, 280px);
+      height: auto;
+    }
+
+    #splash .tagline {
+      margin: 0;
+      font-size: 1.125rem;
+      font-weight: 500;
+      color: #c8c8c8;
+      max-width: 22rem;
+      line-height: 1.4;
+    }
+
+    #start-ar {
+      margin-top: 0.5rem;
+      padding: 0.875rem 2rem;
+      font-size: 1rem;
+      font-weight: 600;
+      color: #fff;
+      background: #FF4400;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      box-shadow: 0 4px 20px rgba(255, 68, 0, 0.35);
+    }
+
+    #start-ar:active {
+      transform: scale(0.98);
+    }
+
+    #ar-ui {
+      display: none;
+    }
+
+    #ar-ui.visible {
+      display: block;
+    }
+
+    #bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 50;
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.75rem 0.5rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+      background: rgba(12, 12, 12, 0.82);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-top: 1px solid rgba(255, 68, 0, 0.25);
+    }
+
+    .nav-btn {
+      flex: 1;
+      max-width: 120px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.35rem;
+      background: transparent;
+      border: none;
+      color: #e8e8e8;
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .nav-btn img {
+      width: 40px;
+      height: 40px;
+      object-fit: contain;
+    }
+
+    .nav-btn:active,
+    .nav-btn:focus-visible {
+      color: #FF4400;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="splash">
+    <img class="logo" src="./icons/jetzero_logo.svg" alt="JetZero" />
+    <p class="tagline">Explore JetZero in Augmented Reality</p>
+    <button type="button" id="start-ar">Start AR</button>
+  </div>
+
+  <div id="ar-ui">
+    <div id="container"></div>
+    <nav id="bottom-nav" aria-label="AR views">
+      <button type="button" class="nav-btn" id="btn-factory" aria-label="Factory">
+        <img src="./icons/btn_explore_factory.png" alt="" />
+        <span>Factory</span>
+      </button>
+      <button type="button" class="nav-btn" id="btn-plane" aria-label="Plane">
+        <img src="./icons/plane_button_off.png" alt="" />
+        <span>Plane</span>
+      </button>
+      <button type="button" class="nav-btn" id="btn-reset" aria-label="Reset">
+        <img src="./icons/refresh_button.png" alt="" />
+        <span>Reset</span>
+      </button>
+    </nav>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://cdn.skypack.dev/three@0.150.1";
+    import { GLTFLoader } from "https://cdn.skypack.dev/three@0.150.1/examples/jsm/loaders/GLTFLoader.js";
+    import { MindARThree } from "https://cdn.skypack.dev/mind-ar@1.2.2/dist/mindar-image-three.prod.js";
+
+    window.THREE = THREE;
+
+    const splash = document.getElementById("splash");
+    const arUi = document.getElementById("ar-ui");
+    const container = document.getElementById("container");
+    const startBtn = document.getElementById("start-ar");
+
+    let mindarThree = null;
+    let buildingRoot = null;
+    let planeRoot = null;
+
+    function showFactory() {
+      if (buildingRoot) buildingRoot.visible = true;
+      if (planeRoot) planeRoot.visible = false;
+    }
+
+    function showPlaneOnly() {
+      if (buildingRoot) buildingRoot.visible = false;
+      if (planeRoot) planeRoot.visible = true;
+    }
+
+    function loadGLB(loader, url) {
+      return new Promise((resolve, reject) => {
+        loader.load(url, (gltf) => resolve(gltf.scene), undefined, reject);
+      });
+    }
+
+    async function startAR() {
+      if (mindarThree) return;
+
+      mindarThree = new MindARThree({
+        container,
+        imageTargetSrc: "./targets.mind",
+      });
+
+      const { renderer, scene, camera } = mindarThree;
+      const anchor = mindarThree.addAnchor(0);
+      const loader = new GLTFLoader();
+
+      const [building, plane] = await Promise.all([
+        loadGLB(loader, "./main-building.glb"),
+        loadGLB(loader, "./plane.glb"),
+      ]);
+
+      const scale = 0.5;
+      building.scale.setScalar(scale);
+      plane.scale.setScalar(scale);
+
+      building.visible = true;
+      plane.visible = false;
+
+      anchor.group.add(building);
+      anchor.group.add(plane);
+
+      buildingRoot = building;
+      planeRoot = plane;
+
+      await mindarThree.start();
+      renderer.setAnimationLoop(() => {
+        renderer.render(scene, camera);
+      });
+    }
+
+    startBtn.addEventListener("click", async () => {
+      splash.classList.add("hidden");
+      arUi.classList.add("visible");
+      try {
+        await startAR();
+      } catch (err) {
+        console.error(err);
+        splash.classList.remove("hidden");
+        arUi.classList.remove("visible");
+        alert("Could not start AR. Allow camera access and ensure targets.mind and models are available.");
+      }
+    });
+
+    document.getElementById("btn-factory").addEventListener("click", showFactory);
+    document.getElementById("btn-plane").addEventListener("click", showPlaneOnly);
+    document.getElementById("btn-reset").addEventListener("click", showFactory);
+  </script>
+</body>
+</html>
