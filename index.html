@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>JetZero AR</title>
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/mind-ar@1.2.2/dist/mindar-image-three.prod.js/+esm" crossorigin="anonymous" />
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.153.0/examples/jsm/loaders/GLTFLoader.js/+esm" crossorigin="anonymous" />
+  <!-- Three.js UMD → window.THREE (three@0.153 to align with MindAR’s bundled Three revision). -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.153.0/build/three.min.js"></script>
+  <!-- MindAR: npm dist/mindar-image-three.prod.js is ES-module only (not loadable as a classic &lt;script src&gt;). Runtime load uses import() of jsDelivr +esm (same package) and assigns window.MINDAR.IMAGE.MindARThree. -->
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -18,19 +23,36 @@
       overflow: hidden;
     }
 
-    canvas, video {
-      position: fixed !important;
-      width: 100vw !important;
-      height: 100vh !important;
-      object-fit: cover !important;
-    }
-
+    /* Fullscreen camera preview only — not #splashSpinner */
     #ar-container {
       position: fixed;
       inset: 0;
       width: 100vw;
       height: 100vh;
       z-index: 1;
+      overflow: hidden;
+    }
+
+    #ar-container video {
+      position: fixed !important;
+      top: 50% !important;
+      left: 50% !important;
+      transform: translate(-50%, -50%) !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      min-width: 100vw !important;
+      min-height: 100vh !important;
+      object-fit: cover !important;
+    }
+
+    #ar-container canvas {
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      object-fit: cover !important;
+      touch-action: none;
     }
 
     .splash {
@@ -146,6 +168,7 @@
     }
 
     .splash-loading-label {
+      order: 1;
       color: rgba(255,255,255,0.5);
       font-size: 13px;
       letter-spacing: 0.4px;
@@ -185,6 +208,11 @@
 
     .splash-spinner {
       display: block;
+      width: 55px;
+      height: 55px;
+      margin: 0 auto;
+      flex-shrink: 0;
+      order: 0;
     }
 
     @keyframes fadeOut {
@@ -192,7 +220,32 @@
       100% { opacity: 0; }
     }
 
-    canvas { touch-action: none; }
+    .ar-target-scan-banner {
+      position: fixed;
+      left: 50%;
+      top: max(14px, env(safe-area-inset-top, 14px));
+      transform: translateX(-50%);
+      z-index: 2800;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.88);
+      color: #1a1a1a;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+      max-width: calc(100vw - 32px);
+      text-align: center;
+    }
+    .ar-target-scan-banner.visible {
+      display: flex;
+    }
+
   </style>
 </head>
 <body>
@@ -204,7 +257,7 @@
     <p class="splash-tagline">Explore JetZero in<br>Augmented Reality</p>
 
     <div class="splash-loading" id="splashLoading">
-      <canvas id="splashSpinner" width="80" height="80" class="splash-spinner" aria-label="Loading" role="img"></canvas>
+      <canvas id="splashSpinner" width="48" height="48" class="splash-spinner"></canvas>
       <div class="splash-loading-label" id="factTicker">
         <span class="fact-text" id="factText"></span>
       </div>
@@ -222,8 +275,8 @@
   </div>
 
   <script>
-    (function () {
-      const facts = [
+    (function (global) {
+      var FACTS = [
         "JetZero's blended wing body uses up to 50% less fuel than conventional aircraft",
         "The BWB design eliminates the traditional fuselage, merging wings and body into one lift surface",
         "JetZero is backed by the U.S. Air Force and Department of Defense",
@@ -232,126 +285,194 @@
         "JetZero's design could reduce CO₂ emissions by nearly half compared to today's jets",
         "The blended wing body concept has been studied by NASA for decades — JetZero is making it real",
       ];
-      const factEl = document.getElementById("factText");
-      if (!factEl) return;
-      let i = 0;
-      let timer;
-      function show(text) {
-        factEl.classList.remove("visible", "exit");
-        factEl.textContent = text;
-        void factEl.offsetWidth;
-        factEl.classList.add("visible");
-      }
-      function next() {
-        factEl.classList.remove("visible");
-        factEl.classList.add("exit");
-        setTimeout(function () {
-          i = (i + 1) % facts.length;
-          factEl.classList.remove("exit");
-          show(facts[i]);
-        }, 500);
-      }
-      show(facts[0]);
-      timer = setInterval(next, 6000);
-      const loadingEl = document.getElementById("splashLoading");
-      const tickerObserver = new MutationObserver(function () {
-        if (loadingEl.classList.contains("ready")) {
-          clearInterval(timer);
-          tickerObserver.disconnect();
+
+      function attachFactTicker(factEl) {
+        if (!factEl) {
+          return function () {};
         }
-      });
-      tickerObserver.observe(loadingEl, { attributes: true, attributeFilter: ["class"] });
-    })();
+        var i = 0;
+        var timer = null;
+        var stopped = false;
+        function show(text) {
+          factEl.classList.remove("visible", "exit");
+          factEl.textContent = text;
+          void factEl.offsetWidth;
+          factEl.classList.add("visible");
+        }
+        function next() {
+          if (stopped) return;
+          factEl.classList.remove("visible");
+          factEl.classList.add("exit");
+          setTimeout(function () {
+            if (stopped) return;
+            i = (i + 1) % FACTS.length;
+            factEl.classList.remove("exit");
+            show(FACTS[i]);
+          }, 500);
+        }
+        show(FACTS[0]);
+        timer = setInterval(next, 6000);
+        return function stopFactTicker() {
+          stopped = true;
+          if (timer !== null) {
+            clearInterval(timer);
+            timer = null;
+          }
+        };
+      }
+
+      function attachPlaneSpinner(canvas) {
+        if (!canvas) {
+          return function () {};
+        }
+        var W = 48;
+        var dpr = Math.min(global.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(W * dpr);
+        canvas.style.width = W + "px";
+        canvas.style.height = W + "px";
+        var ctx = canvas.getContext("2d");
+        ctx.scale(dpr, dpr);
+        var cx = W / 2;
+        var cy = W / 2;
+        var R = W * 0.27;
+        var sw = W * 0.065;
+        var gap = W * 0.16;
+        var s = W * 0.012;
+        var ARC = 1.65 * Math.PI;
+        var DUR = 2500;
+        var raf = 0;
+        var stopped = false;
+
+        function drawPlane(x, y, angle) {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(angle);
+          ctx.scale(s, s);
+          ctx.fillStyle = "#FF4400";
+          ctx.beginPath();
+          ctx.moveTo(10, 0);
+          ctx.bezierCurveTo(6, -2, 0, -5, -3, -10);
+          ctx.bezierCurveTo(-4, -13, -7, -13, -8, -11);
+          ctx.bezierCurveTo(-9, -9, -7, -5, -5, -2);
+          ctx.bezierCurveTo(-6, -1, -7, 0, -6, 0);
+          ctx.bezierCurveTo(-7, 0, -6, 1, -5, 2);
+          ctx.bezierCurveTo(-7, 5, -9, 9, -8, 11);
+          ctx.bezierCurveTo(-7, 13, -4, 13, -3, 10);
+          ctx.bezierCurveTo(0, 5, 6, 2, 10, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        function draw(ts) {
+          if (stopped) return;
+          var angle = ((ts % DUR) / DUR) * Math.PI * 2;
+          var endAngle = angle + ARC;
+          var x0 = cx + R * Math.cos(angle);
+          var y0 = cy + R * Math.sin(angle);
+          var x1 = cx + R * Math.cos(endAngle);
+          var y1 = cy + R * Math.sin(endAngle);
+          var ta = endAngle + Math.PI / 2;
+          var px = x1 + Math.cos(ta) * gap;
+          var py = y1 + Math.sin(ta) * gap;
+
+          ctx.clearRect(0, 0, W, W);
+          var grad = ctx.createLinearGradient(x0, y0, x1, y1);
+          grad.addColorStop(0, "rgba(255,68,0,0)");
+          grad.addColorStop(0.3, "rgba(255,68,0,0.35)");
+          grad.addColorStop(1, "rgba(255,68,0,1)");
+          ctx.beginPath();
+          ctx.arc(cx, cy, R, angle, endAngle);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = sw;
+          ctx.lineCap = "butt";
+          ctx.stroke();
+          drawPlane(px, py, ta);
+          raf = global.requestAnimationFrame(draw);
+        }
+
+        raf = global.requestAnimationFrame(draw);
+
+        return function stopPlaneSpinner() {
+          stopped = true;
+          global.cancelAnimationFrame(raf);
+        };
+      }
+
+      global.JetZeroLoadingChrome = {
+        FACTS: FACTS,
+        attachFactTicker: attachFactTicker,
+        attachPlaneSpinner: attachPlaneSpinner,
+      };
+
+      (function initSplashLoadingChrome() {
+        var factEl = document.getElementById("factText");
+        var canvas = document.getElementById("splashSpinner");
+        var loadingEl = document.getElementById("splashLoading");
+        if (!factEl || !canvas || !loadingEl) return;
+        var stopFacts = attachFactTicker(factEl);
+        var stopPlane = attachPlaneSpinner(canvas);
+        loadingEl._stopJetZeroSplashChrome = function () {
+          stopFacts();
+          stopPlane();
+        };
+      })();
+    })(window);
   </script>
 
   <script>
-    (function () {
-      const canvas = document.getElementById("splashSpinner");
-      if (!canvas) return;
-      const ctx = canvas.getContext("2d");
-      const W = 80;
-      const cx = W / 2;
-      const cy = W / 2;
-      const R = W * 0.27;
-      const sw = W * 0.065;
-      const gap = W * 0.16;
-      const s = W * 0.012;
-      const ARC = 1.65 * Math.PI;
-      const DUR = 2500;
-      let raf;
-      let stopped = false;
+  (function () {
+    "use strict";
 
-      function drawPlane(x, y, angle) {
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(angle);
-        ctx.scale(s, s);
-        ctx.fillStyle = "#FF4400";
-        ctx.beginPath();
-        ctx.moveTo(10, 0);
-        ctx.bezierCurveTo(6, -2, 0, -5, -3, -10);
-        ctx.bezierCurveTo(-4, -13, -7, -13, -8, -11);
-        ctx.bezierCurveTo(-9, -9, -7, -5, -5, -2);
-        ctx.bezierCurveTo(-6, -1, -7, 0, -6, 0);
-        ctx.bezierCurveTo(-7, 0, -6, 1, -5, 2);
-        ctx.bezierCurveTo(-7, 5, -9, 9, -8, 11);
-        ctx.bezierCurveTo(-7, 13, -4, 13, -3, 10);
-        ctx.bezierCurveTo(0, 5, 6, 2, 10, 0);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
+    var THREE = window.THREE;
+    if (!THREE) {
+      console.error("Three.js (window.THREE) missing. Check three.min.js script in <head>.");
+    }
+
+    var MINDAR_IMAGE_THREE =
+      "https://cdn.jsdelivr.net/npm/mind-ar@1.2.2/dist/mindar-image-three.prod.js/+esm";
+    var GLTF_LOADER_ESM =
+      "https://cdn.jsdelivr.net/npm/three@0.153.0/examples/jsm/loaders/GLTFLoader.js/+esm";
+
+    var preloadLibsPromise = null;
+
+    function preloadLibs() {
+      if (
+        window.MINDAR &&
+        window.MINDAR.IMAGE &&
+        window.MINDAR.IMAGE.MindARThree &&
+        window.__GLTFLoader
+      ) {
+        return Promise.resolve();
       }
-
-      function draw(ts) {
-        if (stopped) return;
-        const angle = ((ts % DUR) / DUR) * Math.PI * 2;
-        const endAngle = angle + ARC;
-        const x0 = cx + R * Math.cos(angle);
-        const y0 = cy + R * Math.sin(angle);
-        const x1 = cx + R * Math.cos(endAngle);
-        const y1 = cy + R * Math.sin(endAngle);
-        const ta = endAngle + Math.PI / 2;
-        const px = x1 + Math.cos(ta) * gap;
-        const py = y1 + Math.sin(ta) * gap;
-
-        ctx.clearRect(0, 0, W, W);
-        const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-        grad.addColorStop(0, "rgba(255,68,0,0)");
-        grad.addColorStop(0.3, "rgba(255,68,0,0.35)");
-        grad.addColorStop(1, "rgba(255,68,0,1)");
-        ctx.beginPath();
-        ctx.arc(cx, cy, R, angle, endAngle);
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = sw;
-        ctx.lineCap = "butt";
-        ctx.stroke();
-        drawPlane(px, py, ta);
-        raf = requestAnimationFrame(draw);
+      if (preloadLibsPromise) {
+        return preloadLibsPromise;
       }
+      preloadLibsPromise = import(MINDAR_IMAGE_THREE)
+        .then(function (m) {
+          window.MINDAR = window.MINDAR || {};
+          window.MINDAR.IMAGE = window.MINDAR.IMAGE || {};
+          window.MINDAR.IMAGE.MindARThree = m.MindARThree;
+        })
+        .then(function () {
+          return import(GLTF_LOADER_ESM);
+        })
+        .then(function (m) {
+          window.__GLTFLoader = m.GLTFLoader;
+        })
+        .catch(function (err) {
+          preloadLibsPromise = null;
+          throw err;
+        });
+      return preloadLibsPromise;
+    }
 
-      raf = requestAnimationFrame(draw);
-      const loadingEl = document.getElementById("splashLoading");
-      const spinnerObserver = new MutationObserver(function () {
-        if (loadingEl.classList.contains("ready")) {
-          setTimeout(function () {
-            stopped = true;
-            cancelAnimationFrame(raf);
-            spinnerObserver.disconnect();
-          }, 600);
-        }
-      });
-      spinnerObserver.observe(loadingEl, { attributes: true, attributeFilter: ["class"] });
-    })();
-  </script>
+    preloadLibs();
 
-  <script type="module">
-    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js";
-    import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.152.2/examples/jsm/loaders/GLTFLoader.js";
-    import { MindARThree } from "https://cdn.jsdelivr.net/npm/mind-ar@1.2.2/dist/mindar-image-three.prod.js";
-
-    window.THREE = THREE;
-
-    const ICON = (name) => "./icons/" + name;
+    function ICON(name) {
+      return "./icons/" + name;
+    }
 
     async function capturePngBlobFromCanvas(canvas) {
       const blob = await new Promise((resolve) => {
@@ -826,7 +947,6 @@
         this.onAction1 = null;
         this.onAction2 = null;
         this.onAction3 = null;
-        this.onPlace = null;
         this.onReset = null;
         this.onTakeoff = null;
         this.onCameraClose = null;
@@ -937,25 +1057,6 @@
         this.nav.appendChild(b1.btn);
         this.nav.appendChild(b2.btn);
         this.nav.appendChild(b3.btn);
-
-        const place = this._imgBtn(ICON("place_button.png"), "Place", { width: "250px", height: "auto" });
-        this.placeBtn = place.btn;
-        Object.assign(this.placeBtn.style, {
-          position: "fixed",
-          left: "50%",
-          bottom: "34px",
-          transform: this.placeBaseTransform,
-          pointerEvents: "auto",
-          zIndex: "1000",
-          display: "block",
-          visibility: "visible",
-        });
-        this.placeBtn.addEventListener("click", (e) => {
-          e.preventDefault();
-          if (this.placeBtn.parentElement) this.placeBtn.parentElement.removeChild(this.placeBtn);
-          this.setPlaced(true);
-          if (this.onPlace) this.onPlace();
-        });
 
         const reset = this._imgBtn(ICON("refresh_button.png"), "Reset", { width: "42px", height: "42px" });
         this.resetBtn = reset.btn;
@@ -1156,7 +1257,6 @@
         });
 
         this.container.appendChild(this.toastEl);
-        this.container.appendChild(this.placeBtn);
         this.container.appendChild(this.nav);
         this.container.appendChild(this.resetBtn);
         this.container.appendChild(this.cameraBtn);
@@ -1522,7 +1622,6 @@
       setPlaced(isPlaced) {
         this.isPlaced = isPlaced;
         if (isPlaced) {
-          if (this.placeBtn.parentElement) this.placeBtn.parentElement.removeChild(this.placeBtn);
           if (!this.isCameraMode) {
             this.nav.style.display = "block";
             this.resetBtn.style.display = "block";
@@ -1540,7 +1639,6 @@
           }
         } else {
           if (this.isCameraMode) this.setCameraMode(false);
-          if (!this.placeBtn.parentElement) this.container.insertBefore(this.placeBtn, this.nav);
           this.nav.style.display = "none";
           this.resetBtn.style.display = "none";
           this.resetBtn.style.visibility = "hidden";
@@ -1558,10 +1656,6 @@
           this.activeIndex = 0;
           this.applyActiveStyles();
           this.stopSliderSyncLoop();
-          this.placeBtn.style.display = "block";
-          this.placeBtn.style.visibility = "visible";
-          this.placeBtn.style.pointerEvents = "auto";
-          this.placeBtn.style.transform = this.placeBaseTransform;
         }
       }
 
@@ -1694,6 +1788,15 @@
     let lastT = performance.now();
     let arStarted = false;
     let usingFrontCamera = false;
+    let scanBannerEl = null;
+
+    function showTargetScanBanner() {
+      if (scanBannerEl) scanBannerEl.classList.add("visible");
+    }
+
+    function hideTargetScanBanner() {
+      if (scanBannerEl) scanBannerEl.classList.remove("visible");
+    }
 
     function updateHotspotVisibility() {
       if (!hotspotsGroup) return;
@@ -1724,235 +1827,335 @@
     async function startARPipeline() {
       if (arStarted) return;
       arStarted = true;
-      const container = document.getElementById("ar-container");
-      const loader = new GLTFLoader();
+      try {
+        await preloadLibs();
+        var MindARThree = window.MINDAR.IMAGE.MindARThree;
+        var GLTFLoaderCtor = window.__GLTFLoader;
+        const container = document.getElementById("ar-container");
+        const loader = new GLTFLoaderCtor();
 
-      mindarThree = new MindARThree({
-        container,
-        imageTargetSrc: "./targets.mind",
-        uiLoading: "no",
-        uiScanning: "no",
-        uiError: "yes",
-      });
+        mindarThree = new MindARThree({
+          container,
+          imageTargetSrc: "./targets.mind",
+          uiLoading: "no",
+          uiScanning: "no",
+          uiError: "yes",
+          filterMinCF: 0.001,
+          filterBeta: 0.01,
+          warmupTolerance: 5,
+          missTolerance: 5,
+        });
 
-      const { renderer, scene, camera } = mindarThree;
-      anchor = mindarThree.addAnchor(0);
+        const { renderer, scene, camera } = mindarThree;
+        anchor = mindarThree.addAnchor(0);
 
-      const ambient = new THREE.AmbientLight(0xffffff, 0.45);
-      const dir = new THREE.DirectionalLight(0xffffff, 0.95);
-      dir.position.set(0, 3.822578351542651, 0);
-      scene.add(ambient, dir);
+        const ambient = new THREE.AmbientLight(0xffffff, 0.45);
+        const dir = new THREE.DirectionalLight(0xffffff, 0.95);
+        dir.position.set(0, 3.822578351542651, 0);
+        scene.add(ambient, dir);
 
-      const rootOffset = new THREE.Group();
-      rootOffset.position.copy(ROOT_OFF);
-      anchor.group.add(rootOffset);
+        const rootOffset = new THREE.Group();
+        rootOffset.position.copy(ROOT_OFF);
+        anchor.group.add(rootOffset);
 
-      placementRoot = new THREE.Group();
-      rootOffset.add(placementRoot);
+        placementRoot = new THREE.Group();
+        rootOffset.add(placementRoot);
 
-      const buildingOffset = new THREE.Group();
-      buildingOffset.position.copy(BUILDING_OFFSET_POS);
-      placementRoot.add(buildingOffset);
+        const buildingOffset = new THREE.Group();
+        buildingOffset.position.copy(BUILDING_OFFSET_POS);
+        placementRoot.add(buildingOffset);
 
-      const [building, plane] = await Promise.all([
-        loadGLB(loader, "./main-building.glb"),
-        loadGLB(loader, "./plane.glb"),
-      ]);
+        const [building, plane] = await Promise.all([
+          loadGLB(loader, "./building.glb"),
+          loadGLB(loader, "./plane.glb"),
+        ]);
 
-      building.position.copy(BUILDING_POS);
-      building.scale.setScalar(BUILDING_SCL);
-      building.visible = true;
-
-      plane.position.copy(PLANE_POS);
-      plane.rotation.set(0, PLANE_ROT_Y, 0);
-      plane.scale.setScalar(PLANE_SCL);
-      plane.visible = false;
-      planeBaseY = plane.position.y;
-      planeLiftTarget = 0;
-
-      buildingModel = building;
-      planeModel = plane;
-      buildingOffset.add(building);
-      buildingOffset.add(plane);
-
-      hotspotsGroup = new THREE.Group();
-      buildingOffset.add(hotspotsGroup);
-      hotspotsGroup.visible = false;
-
-      billboardGroup = new THREE.Group();
-      billboardGroup.position.copy(BILLBOARD_BASE);
-      hotspotsGroup.add(billboardGroup);
-
-      const pinTex = await new THREE.TextureLoader().loadAsync(ICON("location_pin.png"));
-      if ("colorSpace" in pinTex && THREE.SRGBColorSpace) pinTex.colorSpace = THREE.SRGBColorSpace;
-      const pinGeo = new THREE.PlaneGeometry(1, 1);
-      const pinMat = new THREE.MeshBasicMaterial({
-        map: pinTex,
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      pinMesh = new THREE.Mesh(pinGeo, pinMat);
-      pinMesh.position.copy(PIN_LOCAL);
-      pinMesh.scale.setScalar(PIN_SCL);
-      pinMesh.userData.isHotspotPin = true;
-      billboardGroup.add(pinMesh);
-
-      attachPinch(renderer.domElement);
-      renderer.domElement.addEventListener("pointerdown", onCanvasPointerDown);
-
-      await mindarThree.start();
-      document.body.classList.add("ar-launched");
-
-      infoCard = new HotspotInfoCard();
-      infoCard.onClose = () => updateHotspotVisibility();
-
-      ui = new ARUIManager();
-      ui.getModelScale = () => placementRoot.scale.x;
-      ui.setModelScale = (v) => placementRoot.scale.setScalar(v);
-
-      ui.onPlace = () => {
-        placementRoot.scale.setScalar(1);
-        autoPickCanvasWithRetries();
-        updateHotspotVisibility();
-      };
-
-      ui.onReset = () => {
-        placementRoot.position.set(0, 0, 0);
-        placementRoot.rotation.set(0, 0, 0);
-        placementRoot.scale.setScalar(1);
+        building.position.copy(BUILDING_POS);
+        building.scale.setScalar(BUILDING_SCL);
         building.visible = true;
+
+        plane.position.copy(PLANE_POS);
+        plane.rotation.set(0, PLANE_ROT_Y, 0);
+        plane.scale.setScalar(PLANE_SCL);
         plane.visible = false;
-        plane.position.y = planeBaseY;
+        planeBaseY = plane.position.y;
         planeLiftTarget = 0;
-        ui.isAirplaneLaunched = false;
-        ui.takeoffImg.src = ui.takeoffPng;
-        hotspotBob.reset();
-        if (billboardGroup) billboardGroup.position.copy(BILLBOARD_BASE);
-        updateHotspotVisibility();
-      };
 
-      ui.onAction1 = () => {
-        building.visible = true;
-        plane.visible = false;
-        updateHotspotVisibility();
-      };
-      ui.onAction2 = () => {
-        building.visible = false;
-        plane.visible = true;
-        updateHotspotVisibility();
-      };
-      ui.onAction3 = () => {
-        building.visible = true;
-        plane.visible = false;
-        updateHotspotVisibility();
-      };
+        buildingModel = building;
+        planeModel = plane;
+        buildingOffset.add(building);
+        buildingOffset.add(plane);
 
-      ui.onTakeoff = () => {
-        planeLiftTarget = ui.isAirplaneLaunched ? 1 : 0;
-      };
+        hotspotsGroup = new THREE.Group();
+        buildingOffset.add(hotspotsGroup);
+        hotspotsGroup.visible = false;
 
-      ui.onCameraFlip = () => {
-        if (!mindarThree || typeof mindarThree.switchCamera !== "function") return;
-        mindarThree.switchCamera();
-        usingFrontCamera = !usingFrontCamera;
-      };
+        billboardGroup = new THREE.Group();
+        billboardGroup.position.copy(BILLBOARD_BASE);
+        hotspotsGroup.add(billboardGroup);
 
-      ui.onCameraOpen = () => updateHotspotVisibility();
-      ui.onCameraClose = () => {
-        if (usingFrontCamera && mindarThree && typeof mindarThree.switchCamera === "function") {
-          mindarThree.switchCamera();
-          usingFrontCamera = false;
-        }
-        updateHotspotVisibility();
-      };
+        const pinTex = await new THREE.TextureLoader().loadAsync(ICON("location_pin.png"));
+        if ("colorSpace" in pinTex && THREE.SRGBColorSpace) pinTex.colorSpace = THREE.SRGBColorSpace;
+        const pinGeo = new THREE.PlaneGeometry(1, 1);
+        const pinMat = new THREE.MeshBasicMaterial({
+          map: pinTex,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        pinMesh = new THREE.Mesh(pinGeo, pinMat);
+        pinMesh.position.copy(PIN_LOCAL);
+        pinMesh.scale.setScalar(PIN_SCL);
+        pinMesh.userData.isHotspotPin = true;
+        billboardGroup.add(pinMesh);
 
-      ui.show();
-      ui.setPlaced(false);
+        attachPinch(renderer.domElement);
+        renderer.domElement.addEventListener("pointerdown", onCanvasPointerDown);
 
-      function autoPickCanvasWithRetries(tries, delayMs) {
-        tries = tries || 12;
-        delayMs = delayMs || 150;
-        let remaining = tries;
-        const attempt = () => {
-          const ok = ui.autoSetCaptureCanvas();
-          if (ok) return;
-          remaining -= 1;
-          if (remaining <= 0) return;
+        function autoPickCanvasWithRetries(tries, delayMs) {
+          tries = tries || 12;
+          delayMs = delayMs || 150;
+          let remaining = tries;
+          const attempt = () => {
+            const ok = ui.autoSetCaptureCanvas();
+            if (ok) return;
+            remaining -= 1;
+            if (remaining <= 0) return;
+            setTimeout(attempt, delayMs);
+          };
           setTimeout(attempt, delayMs);
+        }
+
+        infoCard = new HotspotInfoCard();
+        infoCard.onClose = () => updateHotspotVisibility();
+
+        ui = new ARUIManager();
+        ui.getModelScale = () => placementRoot.scale.x;
+        ui.setModelScale = (v) => placementRoot.scale.setScalar(v);
+
+        ui.onReset = () => {
+          placementRoot.position.set(0, 0, 0);
+          placementRoot.rotation.set(0, 0, 0);
+          placementRoot.scale.setScalar(1);
+          building.visible = true;
+          plane.visible = false;
+          plane.position.y = planeBaseY;
+          planeLiftTarget = 0;
+          ui.isAirplaneLaunched = false;
+          ui.takeoffImg.src = ui.takeoffPng;
+          hotspotBob.reset();
+          if (billboardGroup) billboardGroup.position.copy(BILLBOARD_BASE);
+          showTargetScanBanner();
+          updateHotspotVisibility();
         };
-        setTimeout(attempt, delayMs);
+
+        ui.onAction1 = () => {
+          building.visible = true;
+          plane.visible = false;
+          updateHotspotVisibility();
+        };
+        ui.onAction2 = () => {
+          building.visible = false;
+          plane.visible = true;
+          updateHotspotVisibility();
+        };
+        ui.onAction3 = () => {
+          building.visible = true;
+          plane.visible = false;
+          updateHotspotVisibility();
+        };
+
+        ui.onTakeoff = () => {
+          planeLiftTarget = ui.isAirplaneLaunched ? 1 : 0;
+        };
+
+        ui.onCameraFlip = () => {
+          if (!mindarThree || typeof mindarThree.switchCamera !== "function") return;
+          mindarThree.switchCamera();
+          usingFrontCamera = !usingFrontCamera;
+        };
+
+        ui.onCameraOpen = () => updateHotspotVisibility();
+        ui.onCameraClose = () => {
+          if (usingFrontCamera && mindarThree && typeof mindarThree.switchCamera === "function") {
+            mindarThree.switchCamera();
+            usingFrontCamera = false;
+          }
+          updateHotspotVisibility();
+        };
+
+        scanBannerEl = document.createElement("div");
+        scanBannerEl.className = "ar-target-scan-banner";
+        scanBannerEl.textContent = "Point camera at target image 📷";
+        document.body.appendChild(scanBannerEl);
+
+        anchor.onTargetFound = function () {
+          hideTargetScanBanner();
+          placementRoot.scale.setScalar(1);
+          ui.setPlaced(true);
+          autoPickCanvasWithRetries(8, 200);
+          updateHotspotVisibility();
+        };
+
+        anchor.onTargetLost = function () {
+          showTargetScanBanner();
+          ui.setPlaced(false);
+          updateHotspotVisibility();
+        };
+
+        ui.show();
+
+        showTargetScanBanner();
+
+        if (mindarThree.video) {
+          mindarThree.video.style.filter = "none";
+        }
+        await mindarThree.start();
+        if (mindarThree.video) {
+          mindarThree.video.style.filter = "none";
+        }
+
+        document.body.classList.add("ar-launched");
+
+        const launchBtn = document.getElementById("launchButton");
+        if (launchBtn) launchBtn.disabled = false;
+
+        renderer.setAnimationLoop(() => {
+          const now = performance.now();
+          const dt = (now - lastT) / 1000;
+          lastT = now;
+
+          if (billboardGroup && camera) {
+            const bWorld = new THREE.Vector3();
+            billboardGroup.getWorldPosition(bWorld);
+            const target = camera.position.clone();
+            target.y = bWorld.y;
+            billboardGroup.lookAt(target);
+          }
+
+          hotspotBob.update(dt);
+
+          if (planeModel) {
+            const lift = THREE.MathUtils.lerp(planeModel.position.y, planeBaseY + planeLiftTarget * 6, 0.08);
+            planeModel.position.y = lift;
+          }
+
+          renderer.render(scene, camera);
+          if (mindarThree.cssRenderer) {
+            mindarThree.cssRenderer.render(mindarThree.cssScene, camera);
+          }
+        });
+      } catch (err) {
+        arStarted = false;
+        throw err;
       }
-      autoPickCanvasWithRetries(8, 200);
-
-      renderer.setAnimationLoop(() => {
-        const now = performance.now();
-        const dt = (now - lastT) / 1000;
-        lastT = now;
-
-        if (billboardGroup && camera) {
-          const bWorld = new THREE.Vector3();
-          billboardGroup.getWorldPosition(bWorld);
-          const target = camera.position.clone();
-          target.y = bWorld.y;
-          billboardGroup.lookAt(target);
-        }
-
-        hotspotBob.update(dt);
-
-        if (planeModel) {
-          const lift = THREE.MathUtils.lerp(planeModel.position.y, planeBaseY + planeLiftTarget * 6, 0.08);
-          planeModel.position.y = lift;
-        }
-
-        renderer.render(scene, camera);
-        if (mindarThree.cssRenderer) {
-          mindarThree.cssRenderer.render(mindarThree.cssScene, camera);
-        }
-      });
     }
 
-    const launchBtn = document.getElementById("launchButton");
     const loading = document.getElementById("splashLoading");
     const buttons = document.getElementById("splashButtons");
     const btnFactory = document.getElementById("btnFactory");
+    const splashTagline = document.querySelector(".splash-tagline");
+    const splashTaglineDefaultHTML = splashTagline ? splashTagline.innerHTML : "";
 
     function onReady() {
-      loading.classList.add("ready");
-      setTimeout(() => {
-        buttons.classList.remove("loading");
-        buttons.classList.add("visible");
+      if (loading) {
+        loading.classList.add("ready");
+      }
+      setTimeout(function () {
+        if (buttons) {
+          buttons.classList.remove("loading");
+          buttons.classList.add("visible");
+        }
       }, 500);
     }
 
-    launchBtn.addEventListener("click", () => {
-      startARPipeline().catch((err) => {
-        console.error(err);
-        alert("Could not start AR: " + (err && err.message ? err.message : String(err)));
-        arStarted = false;
-      });
+    btnFactory.addEventListener(
+      "touchstart",
+      function () {
+        btnFactory.style.transform = "scale(0.96)";
+        btnFactory.style.opacity = "0.85";
+      },
+      { passive: true }
+    );
+    btnFactory.addEventListener("touchend", function () {
+      btnFactory.style.transform = "";
+      btnFactory.style.opacity = "";
+    });
+    btnFactory.addEventListener("touchcancel", function () {
+      btnFactory.style.transform = "";
+      btnFactory.style.opacity = "";
+    });
+    btnFactory.addEventListener("mousedown", function () {
+      btnFactory.style.transform = "scale(0.96)";
+      btnFactory.style.opacity = "0.85";
+    });
+    btnFactory.addEventListener("mouseup", function () {
+      btnFactory.style.transform = "";
+      btnFactory.style.opacity = "";
     });
 
-    const observer = new MutationObserver(() => {
-      if (!launchBtn.disabled) {
-        observer.disconnect();
-        onReady();
+    function setFactoryLoading(on) {
+      if (on) {
+        btnFactory.style.opacity = "0.5";
+        btnFactory.style.pointerEvents = "none";
+      } else {
+        btnFactory.style.opacity = "";
+        btnFactory.style.pointerEvents = "";
       }
-    });
-    observer.observe(launchBtn, { attributes: true, attributeFilter: ["disabled"] });
+    }
 
-    btnFactory.addEventListener("click", () => {
-      launchBtn.click();
+    btnFactory.addEventListener("click", function () {
+      setFactoryLoading(true);
+      var splashButtonsEl = document.getElementById("splashButtons");
+      if (splashButtonsEl) {
+        splashButtonsEl.style.visibility = "hidden";
+      }
+      if (splashTagline) {
+        splashTagline.textContent = "Loading AR Experience...";
+      }
+      if (loading) {
+        loading.classList.remove("ready");
+      }
+      startARPipeline()
+        .catch(function (err) {
+          console.error(err);
+          if (splashButtonsEl) {
+            splashButtonsEl.style.visibility = "";
+          }
+          if (splashTagline) {
+            splashTagline.innerHTML = splashTaglineDefaultHTML;
+          }
+          if (loading) {
+            loading.classList.add("ready");
+          }
+          alert("Could not start AR: " + (err && err.message ? err.message : String(err)));
+          arStarted = false;
+        })
+        .finally(function () {
+          setFactoryLoading(false);
+        });
     });
 
     const splash = document.querySelector(".splash");
     if (splash) {
-      splash.addEventListener("animationend", () => {
+      splash.addEventListener("animationend", function () {
+        var ld = document.getElementById("splashLoading");
+        if (ld && typeof ld._stopJetZeroSplashChrome === "function") {
+          ld._stopJetZeroSplashChrome();
+        }
         splash.remove();
       });
     }
 
-    launchBtn.disabled = false;
+    preloadLibs()
+      .then(function () {
+        onReady();
+      })
+      .catch(function (err) {
+        console.error(err);
+        alert("Could not load AR libraries: " + (err && err.message ? err.message : String(err)));
+      });
+  })();
   </script>
 </body>
 </html>
