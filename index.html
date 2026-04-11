@@ -43,6 +43,9 @@
       min-width: 100vw !important;
       min-height: 100vh !important;
       object-fit: cover !important;
+      image-rendering: auto;
+      -webkit-filter: none;
+      filter: none;
     }
 
     #ar-container canvas {
@@ -1844,7 +1847,65 @@
           filterBeta: 0.01,
           warmupTolerance: 5,
           missTolerance: 5,
+          cameraDeviceId: undefined,
+          facing: "environment",
         });
+
+        (function patchMindARHighResVideo(m) {
+          var origStartVideo = m._startVideo.bind(m);
+          m._startVideo = function () {
+            var self = this;
+            return new Promise(function (resolve, reject) {
+              if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                self.ui.showCompatibility();
+                reject();
+                return;
+              }
+              self.video = document.createElement("video");
+              self.video.setAttribute("autoplay", "");
+              self.video.setAttribute("muted", "");
+              self.video.setAttribute("playsinline", "");
+              self.video.style.position = "absolute";
+              self.video.style.top = "0px";
+              self.video.style.left = "0px";
+              self.video.style.zIndex = "-2";
+              self.container.appendChild(self.video);
+              var videoConstraints = {
+                width: { ideal: 1920 },
+                height: { ideal: 1080 },
+              };
+              if (self.shouldFaceUser) {
+                if (self.userDeviceId) {
+                  videoConstraints.deviceId = { exact: self.userDeviceId };
+                } else {
+                  videoConstraints.facingMode = "user";
+                }
+              } else if (self.environmentDeviceId) {
+                videoConstraints.deviceId = { exact: self.environmentDeviceId };
+              } else {
+                videoConstraints.facingMode = "environment";
+              }
+              navigator.mediaDevices
+                .getUserMedia({ audio: false, video: videoConstraints })
+                .then(function (stream) {
+                  self.video.addEventListener("loadedmetadata", function () {
+                    self.video.setAttribute("width", self.video.videoWidth);
+                    self.video.setAttribute("height", self.video.videoHeight);
+                    resolve();
+                  });
+                  self.video.srcObject = stream;
+                })
+                .catch(function (err) {
+                  console.log("getUserMedia error (hi-res fallback)", err);
+                  if (self.video && self.video.parentNode) {
+                    self.video.parentNode.removeChild(self.video);
+                  }
+                  self.video = undefined;
+                  origStartVideo().then(resolve).catch(reject);
+                });
+            });
+          };
+        })(mindarThree);
 
         const { renderer, scene, camera } = mindarThree;
         anchor = mindarThree.addAnchor(0);
@@ -2007,12 +2068,10 @@
 
         showTargetScanBanner();
 
-        if (mindarThree.video) {
-          mindarThree.video.style.filter = "none";
-        }
         await mindarThree.start();
         if (mindarThree.video) {
           mindarThree.video.style.filter = "none";
+          mindarThree.video.style.webkitFilter = "none";
         }
 
         document.body.classList.add("ar-launched");
