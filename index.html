@@ -966,10 +966,10 @@
         this.sliderTrackRect = null;
         this.sliderRafId = null;
         this.sliderLastScale = null;
-        this.sliderMin = 0.5;
-        this.sliderMax = 3;
-        this.sliderDefault = 1;
-        this.sliderSnapThreshold = 0.1;
+        this.sliderMin = 0.03;
+        this.sliderMax = 0.2;
+        this.sliderDefault = 0.08;
+        this.sliderSnapThreshold = 0.02;
         this.TRACK_H = 200;
         this.KNOB_SIZE = 36;
         this.toastTimer = null;
@@ -1623,6 +1623,7 @@
       }
 
       setPlaced(isPlaced) {
+        const wasPlaced = this.isPlaced;
         this.isPlaced = isPlaced;
         if (isPlaced) {
           if (!this.isCameraMode) {
@@ -1635,9 +1636,11 @@
             this.cameraBtn.style.pointerEvents = "auto";
             this.sliderOuter.style.display = "flex";
             this.sliderOuter.style.visibility = "visible";
-            this.sliderLastScale = this.sliderDefault;
-            if (this.setModelScale) this.setModelScale(this.sliderDefault);
-            this.updateSliderKnob(this.sliderDefault);
+            if (!wasPlaced) {
+              this.sliderLastScale = this.sliderDefault;
+              if (this.setModelScale) this.setModelScale(this.sliderDefault);
+              this.updateSliderKnob(this.sliderDefault);
+            }
             this.startSliderSyncLoop();
           }
         } else {
@@ -1667,16 +1670,11 @@
       }
     }
 
-    /* ── App state (Scene.zcomp transforms) ─────────────────────────── */
-    const ROOT_OFF = new THREE.Vector3(-1.7761028621592283, 0, 0);
-    const BUILDING_OFFSET_POS = new THREE.Vector3(2, -0.1, -4.021152959589916);
-    const BUILDING_POS = new THREE.Vector3(-4.866465834636352, -0.01, 2.3954241246057526);
-    const BUILDING_SCL = 0.025;
-    const PLANE_POS = new THREE.Vector3(18.445362243773964, -5.987505807612987, -0.5312590118897362);
-    const PLANE_ROT_Y = -3.1957488417763695;
-    const PLANE_SCL = 2;
-    const BILLBOARD_BASE = new THREE.Vector3(-1.497629775361686, 0.8, -2.5093909797076734);
-    const PIN_LOCAL = new THREE.Vector3(-1.1327951441179631, 0.15028242255185778, 4.182724070827299);
+    /* ── Image-target placement (recalibration defaults) ───────────── */
+    const BUILDING_POS = new THREE.Vector3(0, 0, -0.1);
+    const BUILDING_SCL = 0.08;
+    const BILLBOARD_BASE = new THREE.Vector3(0, 0.35, 0);
+    const PIN_LOCAL = new THREE.Vector3(0, 0, 0.02);
     const PIN_SCL = 0.6;
 
     const hotspot2Info = {
@@ -1686,6 +1684,7 @@
 
     let mindarThree = null;
     let anchor = null;
+    let modelLocked = false;
     let placementRoot = null;
     let buildingModel = null;
     let planeModel = null;
@@ -1734,8 +1733,8 @@
       active: false,
       dist0: 0,
       scale0: 1,
-      minScale: 0.5,
-      maxScale: 3,
+      minScale: 0.03,
+      maxScale: 0.2,
       sensitivity: 1,
     };
 
@@ -1786,7 +1785,7 @@
 
     let ui = null;
     let infoCard = null;
-    let planeBaseY = 0;
+    let planeLiftBaseZ = -0.1;
     let planeLiftTarget = 0;
     let lastT = performance.now();
     let arStarted = false;
@@ -1910,21 +1909,13 @@
         const { renderer, scene, camera } = mindarThree;
         anchor = mindarThree.addAnchor(0);
 
-        const ambient = new THREE.AmbientLight(0xffffff, 0.45);
-        const dir = new THREE.DirectionalLight(0xffffff, 0.95);
-        dir.position.set(0, 3.822578351542651, 0);
+        const ambient = new THREE.AmbientLight(0xffffff, 1.0);
+        const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+        dir.position.set(0, 0, 5);
         scene.add(ambient, dir);
 
-        const rootOffset = new THREE.Group();
-        rootOffset.position.copy(ROOT_OFF);
-        anchor.group.add(rootOffset);
-
         placementRoot = new THREE.Group();
-        rootOffset.add(placementRoot);
-
-        const buildingOffset = new THREE.Group();
-        buildingOffset.position.copy(BUILDING_OFFSET_POS);
-        placementRoot.add(buildingOffset);
+        anchor.group.add(placementRoot);
 
         const [building, plane] = await Promise.all([
           loadGLB(loader, "./building.glb"),
@@ -1932,23 +1923,25 @@
         ]);
 
         building.position.copy(BUILDING_POS);
+        building.rotation.set(Math.PI / 2, 0, 0);
         building.scale.setScalar(BUILDING_SCL);
         building.visible = true;
+        placementRoot.add(building);
 
-        plane.position.copy(PLANE_POS);
-        plane.rotation.set(0, PLANE_ROT_Y, 0);
-        plane.scale.setScalar(PLANE_SCL);
+        plane.position.set(0, 0, -0.1);
+        plane.rotation.set(Math.PI / 2, 0, 0);
+        plane.scale.setScalar(BUILDING_SCL);
         plane.visible = false;
-        planeBaseY = plane.position.y;
+        placementRoot.add(plane);
+        planeLiftBaseZ = plane.position.z;
         planeLiftTarget = 0;
+        placementRoot.scale.setScalar(BUILDING_SCL);
 
         buildingModel = building;
         planeModel = plane;
-        buildingOffset.add(building);
-        buildingOffset.add(plane);
 
         hotspotsGroup = new THREE.Group();
-        buildingOffset.add(hotspotsGroup);
+        placementRoot.add(hotspotsGroup);
         hotspotsGroup.visible = false;
 
         billboardGroup = new THREE.Group();
@@ -1993,19 +1986,32 @@
         ui = new ARUIManager();
         ui.getModelScale = () => placementRoot.scale.x;
         ui.setModelScale = (v) => placementRoot.scale.setScalar(v);
+        ui.sliderMin = 0.03;
+        ui.sliderMax = 0.2;
+        ui.sliderDefault = 0.08;
+        ui.updateSliderKnob(ui.sliderDefault, true);
 
         ui.onReset = () => {
+          modelLocked = false;
+          if (anchor) {
+            anchor._lockedMatrix = null;
+            if (anchor.group) {
+              anchor.group.matrixAutoUpdate = true;
+            }
+          }
           placementRoot.position.set(0, 0, 0);
           placementRoot.rotation.set(0, 0, 0);
-          placementRoot.scale.setScalar(1);
+          placementRoot.scale.setScalar(ui.sliderDefault);
           building.visible = true;
           plane.visible = false;
-          plane.position.y = planeBaseY;
+          plane.position.set(0, 0, planeLiftBaseZ);
           planeLiftTarget = 0;
           ui.isAirplaneLaunched = false;
           ui.takeoffImg.src = ui.takeoffPng;
           hotspotBob.reset();
           if (billboardGroup) billboardGroup.position.copy(BILLBOARD_BASE);
+          ui.updateSliderKnob(ui.sliderDefault, true);
+          ui.setPlaced(false);
           showTargetScanBanner();
           updateHotspotVisibility();
         };
@@ -2051,8 +2057,12 @@
         document.body.appendChild(scanBannerEl);
 
         anchor.onTargetFound = function () {
+          if (!modelLocked) {
+            modelLocked = true;
+            anchor.group.updateMatrixWorld(true);
+            anchor._lockedMatrix = anchor.group.matrixWorld.clone();
+          }
           hideTargetScanBanner();
-          placementRoot.scale.setScalar(1);
           ui.setPlaced(true);
           autoPickCanvasWithRetries(8, 200);
           updateHotspotVisibility();
@@ -2060,7 +2070,6 @@
 
         anchor.onTargetLost = function () {
           showTargetScanBanner();
-          ui.setPlaced(false);
           updateHotspotVisibility();
         };
 
@@ -2079,7 +2088,18 @@
         const launchBtn = document.getElementById("launchButton");
         if (launchBtn) launchBtn.disabled = false;
 
+        const freezeInvParentMw = new THREE.Matrix4();
+        const freezeLocalMw = new THREE.Matrix4();
+
         renderer.setAnimationLoop(() => {
+          if (modelLocked && anchor && anchor._lockedMatrix && anchor.group && anchor.group.parent) {
+            anchor.group.matrixAutoUpdate = false;
+            freezeInvParentMw.copy(anchor.group.parent.matrixWorld).invert();
+            freezeLocalMw.copy(freezeInvParentMw).multiply(anchor._lockedMatrix);
+            anchor.group.matrix.copy(freezeLocalMw);
+            anchor.group.updateMatrixWorld(true);
+          }
+
           const now = performance.now();
           const dt = (now - lastT) / 1000;
           lastT = now;
@@ -2095,8 +2115,8 @@
           hotspotBob.update(dt);
 
           if (planeModel) {
-            const lift = THREE.MathUtils.lerp(planeModel.position.y, planeBaseY + planeLiftTarget * 6, 0.08);
-            planeModel.position.y = lift;
+            const targetZ = planeLiftBaseZ - planeLiftTarget * 6;
+            planeModel.position.z = THREE.MathUtils.lerp(planeModel.position.z, targetZ, 0.08);
           }
 
           renderer.render(scene, camera);
